@@ -9,6 +9,16 @@ from typing import TYPE_CHECKING
 from modbus_connection.model import Device, Raw, UpdateReport
 
 from .cim import Cim
+from .control import (
+    ClearResult,
+    ControlState,
+    Setting,
+    StoreResult,
+    StoreTiming,
+    clear_copy_to_local,
+    read_control_state,
+    store_setting,
+)
 from .data import Data
 from .status import Status
 
@@ -32,6 +42,9 @@ class GrundfosPump(Device):
 
     The module is powered by the pump, so it is unreachable whenever the pump
     is switched off at its supply.
+
+    Reading is all ``async_update`` does. ``async_store_setting`` changes the
+    pump's own control mode and setpoint; see ``grundfos_modbus.control``.
     """
 
     def __init__(self, unit: ModbusUnit) -> None:
@@ -47,3 +60,19 @@ class GrundfosPump(Device):
     async def async_read_raw(self, names: Iterable[str] | None = None) -> Raw:
         """Every register this pump reads, undecoded, for diagnostics."""
         return await super().async_read_raw(COMPONENTS if names is None else names)
+
+    async def async_read_control_state(self) -> ControlState:
+        """Read what the store sequence checks: remote, on, copy bit, mode, setpoint."""
+        return await read_control_state(self)
+
+    async def async_store_setting(
+        self, setting: Setting, timing: StoreTiming | None = None
+    ) -> StoreResult:
+        """Store a control mode and setpoint as the pump's own, and verify it."""
+        return await store_setting(self, setting, timing)
+
+    async def async_clear_copy_to_local(
+        self, setting: Setting, timing: StoreTiming | None = None
+    ) -> ClearResult:
+        """Clear a CopyToLocal bit a store of ``setting`` left latched."""
+        return await clear_copy_to_local(self, setting, timing)
