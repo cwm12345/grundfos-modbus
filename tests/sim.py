@@ -26,6 +26,8 @@ class Magna3:
     def __init__(self, unit: MockModbusUnit, mode: int = 7, setpoint: int = 6381):
         self.unit = unit
         self.local = (mode, setpoint)
+        self.local_on = True
+        """On/off as stored in the pump's own setting."""
         self.remote = False
         self.on = True
         self.copy_bit = False
@@ -69,6 +71,7 @@ class Magna3:
         remote_request, copy_request = bool(request & 1), bool(request & 16)
         if remote_request and self.takes_remote:
             self.remote = True
+            self.on = bool(request & 2)
             stuck = self.copy_bit and not self.clear_works
             self.copy_bit = (copy_request and self.copy_sets) or stuck
         elif self.remote:
@@ -77,8 +80,10 @@ class Magna3:
                 if self.copy_stores:
                     mode, setpoint = self._holding(101), self._holding(103)
                     self.local = (3 if mode == 4 else mode, setpoint - 1)
+                    self.local_on = bool(request & 2)
             elif self.clear_works:
                 self.copy_bit = False
+            self.on = self.local_on
         self._publish()
 
     def _publish(self) -> None:

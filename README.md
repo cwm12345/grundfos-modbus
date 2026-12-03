@@ -72,15 +72,19 @@ frequency (open loop), as the profile writes it: 5808 is 58.08 %. The sequence
 takes about half a minute:
 
 1. Read the pump. Do nothing if it already holds the setting. Refuse if it is
-   in remote (something else is driving it), stopped (a store would start it),
-   or has the Modbus watchdog on.
+   in remote (something else is driving it) or has the Modbus watchdog on.
 2. Write the control mode, auto operation and setpoint (00102-00104), then
-   00101 = remote + on, and check the pump runs the setting in remote.
-3. 00101 = remote + on + CopyToLocal, and check the CopyToLocal status bit
-   (00201 bit 1) sets.
-4. 00101 = on + CopyToLocal: the Remote -> Local transition, where the pump
-   copies the setting into its EEPROM.
+   00101 = remote + on/off, and check the pump runs the setting in remote.
+3. 00101 = remote + on/off + CopyToLocal, and check the CopyToLocal status
+   bit (00201 bit 1) sets.
+4. 00101 = on/off + CopyToLocal: the Remote -> Local transition, where the
+   pump copies the setting into its EEPROM.
 5. 00101 = 0, and check the pump reads the setting back in local.
+
+The copy includes on/off, so every step sends the pump's own on/off as read
+in step 1: a running pump stays running and a stopped one stays stopped.
+(Stored settings on the live pump were all made running; storing to a
+stopped pump is tested only against the simulator.)
 
 If a check fails before the copy, it hands control back (00101 = 0) and
 nothing is stored. A remote setting doesn't survive a power cycle, so a pump

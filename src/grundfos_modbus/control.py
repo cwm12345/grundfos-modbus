@@ -11,14 +11,18 @@ a Remote -> Local transition with the copy request enabled.
 ``store_setting`` runs that sequence and verifies every step:
 
 1. read the pump; do nothing if it already holds the setting, and refuse if
-   the pump is in remote (someone else is driving it), stopped, or has the
-   Modbus watchdog enabled;
+   the pump is in remote (someone else is driving it) or has the Modbus
+   watchdog enabled;
 2. write 00102-00104 = control mode, auto operation, setpoint, then
-   00101 = remote + on, and check the pump took the setting in remote;
-3. 00101 = remote + on + CopyToLocal, and check the CopyToLocal status bit
-   (00201 bit 1) set;
-4. 00101 = on + CopyToLocal (Remote -> Local: the copy happens here);
+   00101 = remote + on/off, and check the pump took the setting in remote;
+3. 00101 = remote + on/off + CopyToLocal, and check the CopyToLocal status
+   bit (00201 bit 1) set;
+4. 00101 = on/off + CopyToLocal (Remote -> Local: the copy happens here);
 5. 00101 = 0, and check the pump reads back the setting in local.
+
+On/off is copied along with the setting, so every step sends the pump's own
+on/off as read in step 1: a running pump stays running and a stopped one
+stays stopped.
 
 On a MAGNA3 the CopyToLocal status bit can stay latched after a store. While
 it stays set, a later Remote -> Local switch would store whatever the bus set,
@@ -178,8 +182,6 @@ class StoreOutcome(StrEnum):
     """The pump already held the setting; nothing was written."""
     PUMP_IN_REMOTE = "pump_in_remote"
     """Refused: the pump is in remote, so something else is driving it."""
-    PUMP_STOPPED = "pump_stopped"
-    """Refused: the pump is stopped, and a store would start it."""
     WATCHDOG_ENABLED = "watchdog_enabled"
     """Refused: the Modbus watchdog could drop the pump to local mid-store."""
     REMOTE_NOT_TAKEN = "remote_not_taken"
@@ -204,7 +206,6 @@ _REFUSALS = frozenset(
     {
         StoreOutcome.ALREADY_HELD,
         StoreOutcome.PUMP_IN_REMOTE,
-        StoreOutcome.PUMP_STOPPED,
         StoreOutcome.WATCHDOG_ENABLED,
     }
 )
@@ -276,9 +277,9 @@ class StoreTiming:
     """After 00101 = 0."""
 
 
-_REMOTE_ON = ControlRequest.REMOTE_ACCESS | ControlRequest.ON
-_COPY = _REMOTE_ON | ControlRequest.COPY_TO_LOCAL
-_COPY_LOCAL = ControlRequest.ON | ControlRequest.COPY_TO_LOCAL
+def _on_off(state: ControlState) -> ControlRequest:
+    """The OnOffReq bit that keeps the pump as it is: on/off is copied too."""
+    return ControlRequest.ON if state.on else ControlRequest(0)
 
 
 async def read_control_state(pump: GrundfosPump) -> ControlState:
@@ -340,28 +341,29 @@ async def store_setting(
         return result(StoreOutcome.ALREADY_HELD)
     if before.watchdog:
         return result(StoreOutcome.WATCHDOG_ENABLED)
-    if not before.on:
-        return result(StoreOutcome.PUMP_STOPPED)
 
+    on_off = _on_off(before)
+    remote = ControlRequest.REMOTE_ACCESS | on_off
+    copy = ControlRequest.COPY_TO_LOCAL
     bits = [("start", before.copy_to_local)]
     await _write_context(pump, setting)
-    state = await _request(pump, _REMOTE_ON, timing.remote)
+    state = await _request(pump, remote, timing.remote)
     bits.append(("remote", state.copy_to_local))
     if not state.runs_remote(setting):
         await pump.modbus_unit.write_register(CONTROL, 0)
         return result(StoreOutcome.REMOTE_NOT_TAKEN, state, bits)
 
-    state = await _request(pump, _COPY, timing.copy)
+    state = await _request(pump, remote | copy, timing.copy)
     bits.append(("copy requested", state.copy_to_local))
     if not state.copy_to_local:
         await pump.modbus_unit.write_register(CONTROL, 0)
         return result(StoreOutcome.COPY_NOT_SET, state, bits)
 
-    state = await _request(pump, _COPY_LOCAL, timing.transition)
+    state = await _request(pump, on_off | copy, timing.transition)
     bits.append(("to local", state.copy_to_local))
     state = await _request(pump, 0, timing.local)
     bits.append(("local", state.copy_to_local))
-    stored = state.holds(setting) and state.on
+    stored = state.holds(setting) and state.on == before.on
     outcome = StoreOutcome.STORED if stored else StoreOutcome.NOT_STORED
     return result(outcome, state, bits)
 
@@ -384,7 +386,8 @@ async def clear_copy_to_local(
         return ClearResult(ClearOutcome.SKIPPED, before, before)
 
     await _write_context(pump, setting)
-    state = await _request(pump, _REMOTE_ON, timing.remote)
+    remote = ControlRequest.REMOTE_ACCESS | _on_off(before)
+    state = await _request(pump, remote, timing.remote)
     took = state.runs_remote(setting)
     state = await _request(pump, 0, timing.local)
     if not state.holds(setting):

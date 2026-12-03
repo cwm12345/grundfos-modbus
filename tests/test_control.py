@@ -102,14 +102,43 @@ async def test_refuses_with_the_watchdog_on(
     assert magna3.writes == []
 
 
-async def test_refuses_to_start_a_stopped_pump(
-    pump: GrundfosPump, magna3: Magna3
-) -> None:
-    magna3.on = False
+async def test_a_stopped_pump_stays_stopped(pump: GrundfosPump, magna3: Magna3) -> None:
+    magna3.on = magna3.local_on = False
     magna3._publish()
     result = await pump.async_store_setting(CP, NOW)
-    assert result.outcome is StoreOutcome.PUMP_STOPPED
-    assert magna3.writes == []
+    assert result.outcome is StoreOutcome.STORED
+    assert magna3.control_writes == [1, 17, 16, 0]  # OnOffReq off throughout
+    assert magna3.local == (3, 5807)
+    assert not magna3.local_on
+    assert not result.after.on
+
+
+async def test_clearing_keeps_a_stopped_pump_stopped(
+    pump: GrundfosPump, magna3: Magna3
+) -> None:
+    magna3.on = magna3.local_on = False
+    magna3._publish()
+    await pump.async_store_setting(CP, NOW)
+    magna3.writes.clear()
+    result = await pump.async_clear_copy_to_local(CP, NOW)
+    assert result.outcome is ClearOutcome.CLEARED
+    assert magna3.control_writes == [1, 0]
+    assert not magna3.local_on
+
+
+async def test_a_pump_that_changes_on_off_is_not_stored(
+    pump: GrundfosPump, magna3: Magna3
+) -> None:
+    def start_it(*_: object) -> None:
+        if not magna3.remote:  # someone presses start as it goes back to local
+            magna3.on = magna3.local_on = True
+            magna3._publish()
+
+    magna3.on = magna3.local_on = False
+    magna3._publish()
+    magna3.unit.on_write(start_it)
+    result = await pump.async_store_setting(CP, NOW)
+    assert result.outcome is StoreOutcome.NOT_STORED
 
 
 async def test_a_latched_copy_bit_in_local_does_not_block(
