@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 [project]
 name = "grundfos-modbus"
 version = "0.0.0"
-description = "Read Grundfos MAGNA3 circulators and other E-pumps through a CIM 200/500 Modbus module."
+description = "Read Grundfos MAGNA3 circulators and other E-pumps through a CIM 200/500 Modbus module, and store their own setting."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Unlicense" }

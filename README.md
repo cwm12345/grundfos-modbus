@@ -3,7 +3,7 @@
 # grundfos-modbus
 
 Read Grundfos pumps through a CIM 200 / CIM 500 Modbus module, as typed Python
-objects, on top of
+objects, and store a pump's own control mode and setpoint, on top of
 [modbus-connection](https://github.com/home-assistant-libs/modbus-connection).
 
 ## Supported devices
@@ -52,11 +52,57 @@ Decoding conventions:
   second temperature sensor the heat energy counters read 0, not "not
   available".
 
-## Read-only
+## Storing a setting
 
-The profile has a control block (00101-00112: remote/local, on/off, control
-mode, setpoint, flow limit). This library doesn't write it. Taking a pump
-into remote control is a decision for whoever wires it up, not a default.
+Reading is all `async_update` does. One thing writes: `async_store_setting`
+changes the pump's **own** (local) control mode and setpoint, the ones it
+runs after every power-up, through the profile's control block (00101-00104)
+and its CopyToLocal function.
+
+```python
+from grundfos_modbus import ControlMode, Setting, StoreOutcome
+
+result = await pump.async_store_setting(Setting(ControlMode.CONSTANT_PRESSURE, 5808))
+if result.outcome is not StoreOutcome.STORED:
+    print(result)  # what it refused, or which check failed, and the pump's state
+```
+
+The setpoint is in 0.01 % of the setpoint range (closed loop) or of nominal
+frequency (open loop), as the profile writes it: 5808 is 58.08 %. The sequence
+takes about half a minute:
+
+1. Read the pump. Do nothing if it already holds the setting. Refuse if it is
+   in remote (something else is driving it) or has the Modbus watchdog on.
+2. Write the control mode, auto operation and setpoint (00102-00104), then
+   00101 = remote + on/off, and check the pump runs the setting in remote.
+3. 00101 = remote + on/off + CopyToLocal, and check the CopyToLocal status
+   bit (00201 bit 1) sets.
+4. 00101 = on/off + CopyToLocal: the Remote -> Local transition, where the
+   pump copies the setting into its EEPROM.
+5. 00101 = 0, and check the pump reads the setting back in local.
+
+The copy includes on/off, so every step sends the pump's own on/off as read
+in step 1: a running pump stays running and a stopped one stays stopped.
+(Stored settings on the live pump were all made running; storing to a
+stopped pump is tested only against the simulator.)
+
+If a check fails before the copy, it hands control back (00101 = 0) and
+nothing is stored. A remote setting doesn't survive a power cycle, so a pump
+that loses power part way comes back on its local setting.
+
+MAGNA3 quirks, seen on a live pump:
+
+- Constant pressure goes in as 4 and reads back as constant head (3) once
+  stored, with the setpoint a count or two lower. `ControlState.holds` allows
+  for both (`LOCAL_READBACK`, `SETPOINT_TOLERANCE`).
+- The CopyToLocal status bit can stay latched after a store. While it is set,
+  a later Remote -> Local switch would store whatever the bus set.
+  `async_clear_copy_to_local` clears it with one Remote -> Local round trip
+  with the copy request off and the same setting. Run it at a later power-up,
+  not straight after the store.
+
+The same sequence stored settings on the MAGNA3 40-80 F above several times.
+Here it is tested against a simulator of that pump's behaviour.
 
 ## Installation
 
